@@ -1,0 +1,93 @@
+name: Build Git Static
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            gettext \
+            libcurl4-openssl-dev \
+            libexpat1-dev \
+            zlib1g-dev \
+            libssl-dev \
+            libpcre2-dev \
+            pkg-config \
+            perl
+
+      - name: Verify Rust
+        run: |
+          rustc --version
+          cargo --version
+
+      - name: Compile Git
+        run: |
+          cd source/git
+
+          make clean || true
+
+          make configure
+
+          ./configure \
+            CFLAGS="-O2" \
+            LDFLAGS="-static"
+
+          make -j$(nproc) \
+            LDFLAGS="-static" \
+            NO_TCLTK=YesPlease
+
+          file git
+
+          if ldd git 2>&1 | grep -q "not a dynamic executable"; then
+            echo "Static binary confirmed"
+          else
+            echo "ERROR: Binary is not fully static"
+            exit 1
+          fi
+
+      - name: Create LBP
+        run: |
+          mkdir -p packages/git/git.lbp/LEMONADE
+
+          cp source/git/git packages/git/git.lbp/LEMONADE/git
+
+          cat > packages/git/git.lbp/LEMONADE/pkginfo <<'EOF'
+          Package: git
+          Maintainer: bangkkuser
+          Version: 2.56.1
+          Updated: 2026-11-30
+          EOF
+
+      - name: Commit package
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add packages/git/git.lbp
+
+          if ! git diff --cached --quiet; then
+            git commit -m "Build static Git LBP package"
+            git push
+          fi
+
