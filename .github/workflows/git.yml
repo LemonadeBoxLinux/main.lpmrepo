@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@v4
         with:
           submodules: recursive
@@ -28,66 +28,96 @@ jobs:
           sudo apt-get install -y \
             build-essential \
             gettext \
-            libcurl4-openssl-dev \
-            libexpat1-dev \
             zlib1g-dev \
             libssl-dev \
+            libcurl4-openssl-dev \
+            libexpat1-dev \
             libpcre2-dev \
+            libzstd-dev \
+            libjitterentropy3-dev \
             pkg-config \
-            perl
+            perl \
+            binutils
 
-      - name: Verify Rust
+      - name: Verify toolchain
         run: |
           rustc --version
           cargo --version
+          gcc --version
 
-      - name: Compile Git
+      - name: Configure Git
+        working-directory: source/git
         run: |
-          cd source/git
-
-          make clean || true
-
-          make configure
-
           ./configure \
             CFLAGS="-O2" \
             LDFLAGS="-static"
 
-          make -j$(nproc) \
+      - name: Compile Git statically
+        working-directory: source/git
+        run: |
+          make -j"$(nproc)" \
             LDFLAGS="-static" \
-            NO_TCLTK=YesPlease
+            git
 
           file git
 
-          if ldd git 2>&1 | grep -q "not a dynamic executable"; then
-            echo "Static binary confirmed"
-          else
-            echo "ERROR: Binary is not fully static"
+          if readelf -l git | grep -q INTERP; then
+            echo "ERROR: Git has a dynamic interpreter"
             exit 1
           fi
 
-      - name: Create LBP
+          ./git --version
+          echo "Static ELF verification passed"
+
+      - name: Create LBP package
         run: |
-          mkdir -p packages/git/git.lbp/LEMONADE
+          PKG="packages/git/git.lbp"
 
-          cp source/git/git packages/git/git.lbp/LEMONADE/git
+          rm -rf "$PKG"
 
-          cat > packages/git/git.lbp/LEMONADE/pkginfo <<'EOF'
+          mkdir -p "$PKG/LEMONADE"
+          mkdir -p "$PKG/bin"
+          mkdir -p "$PKG/lib"
+
+          install -m 755 \
+            source/git/git \
+            "$PKG/bin/git"
+
+          install -m 644 \
+            source/git/libgit.a \
+            "$PKG/lib/libgit.a"
+
+          install -m 644 \
+            source/git/target/release/libgitcore.a \
+            "$PKG/lib/libgitcore.a"
+
+          cat > "$PKG/LEMONADE/pkginfo" <<'EOF'
           Package: git
           Maintainer: bangkkuser
           Version: 2.56.1
           Updated: 2026-11-30
           EOF
 
+      - name: Verify LBP structure
+        run: |
+          PKG="packages/git/git.lbp"
+
+          test -x "$PKG/bin/git"
+          test -f "$PKG/lib/libgit.a"
+          test -f "$PKG/lib/libgitcore.a"
+          test -f "$PKG/LEMONADE/pkginfo"
+
+          find "$PKG" -type f -printf '%P\n'
+
       - name: Commit package
         run: |
           git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config user.email \
+            "41898282+github-actions[bot]@users.noreply.github.com"
 
           git add packages/git/git.lbp
 
           if ! git diff --cached --quiet; then
-            git commit -m "Build static Git LBP package"
+            git commit -m "Build static Git 2.56.1 LBP package"
             git push
           fi
-
