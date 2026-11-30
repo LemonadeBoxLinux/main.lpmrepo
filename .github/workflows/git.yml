@@ -9,18 +9,33 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: git-static-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  build:
-    runs-on: ubuntu-latest
+  build-arm64:
+    runs-on: ubuntu-26.04-arm
+
+    env:
+      ARCH: arm64
+      RUST_TARGETS: aarch64-unknown-linux-gnu
+      CFLAGS: "-O2 -pipe"
+      CPPFLAGS: "-D_FORTIFY_SOURCE=2"
+      LDFLAGS: "-static"
+      RUSTFLAGS: "-C target-feature=+crt-static"
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
+          ref: ${{ github.ref_name }}
           submodules: recursive
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-gnu
 
       - name: Install dependencies
         run: |
@@ -44,80 +59,187 @@ jobs:
           rustc --version
           cargo --version
           gcc --version
+          test "$(uname -m)" = "aarch64"
+          rustup target list --installed
 
       - name: Configure Git
-        working-directory: source/git
         run: |
+          cd source/git
           ./configure \
-            CFLAGS="-O2" \
-            LDFLAGS="-static"
+            CFLAGS="$CFLAGS" \
+            CPPFLAGS="$CPPFLAGS" \
+            LDFLAGS="$LDFLAGS"
 
-      - name: Compile Git statically
-        working-directory: source/git
+      - name: Compile Git
         run: |
+          cd source/git
           make -j"$(nproc)" \
-            LDFLAGS="-static" \
+            RUST_TARGETS="$RUST_TARGETS" \
+            CFLAGS="$CFLAGS" \
+            CPPFLAGS="$CPPFLAGS" \
+            LDFLAGS="$LDFLAGS" \
+            NO_TCLTK=YesPlease \
             git
+
+          test -f "target/$RUST_TARGETS/release/libgitcore.a"
+          test -f libgit.a
 
           file git
 
-          if readelf -l git | grep -q INTERP; then
+          if readelf -lW git | grep -q INTERP; then
             echo "ERROR: Git has a dynamic interpreter"
             exit 1
           fi
 
+          if readelf -dW git 2>/dev/null | grep -q NEEDED; then
+            echo "ERROR: Git has dynamic library dependencies"
+            exit 1
+          fi
+
           ./git --version
-          echo "Static ELF verification passed"
 
-      - name: Create LBP package
+      - name: Create package
         run: |
-          PKG="packages/git/git.lbp"
-
+          PKG="packages/$ARCH/git.lbp"
           rm -rf "$PKG"
+          mkdir -p "$PKG/LEMONADE" "$PKG/bin" "$PKG/lib"
 
-          mkdir -p "$PKG/LEMONADE"
-          mkdir -p "$PKG/bin"
-          mkdir -p "$PKG/lib"
-
-          install -m 755 \
-            source/git/git \
-            "$PKG/bin/git"
-
+          install -m 755 source/git/git "$PKG/bin/git"
+          install -m 644 source/git/libgit.a "$PKG/lib/libgit.a"
           install -m 644 \
-            source/git/libgit.a \
-            "$PKG/lib/libgit.a"
-
-          install -m 644 \
-            source/git/target/release/libgitcore.a \
+            "source/git/target/$RUST_TARGETS/release/libgitcore.a" \
             "$PKG/lib/libgitcore.a"
 
-          cat > "$PKG/LEMONADE/pkginfo" <<'EOF'
-          Package: git
-          Maintainer: bangkkuser
-          Version: 2.56.1
-          Updated: 2026-11-30
-          EOF
+          {
+            echo "Package: git"
+            echo "Maintainer: bangkkuser"
+            echo "Version: 2.56.1"
+            echo "Updated: $(date -u +%F)"
+          } > "$PKG/LEMONADE/pkginfo"
 
-      - name: Verify LBP structure
-        run: |
-          PKG="packages/git/git.lbp"
-
-          test -x "$PKG/bin/git"
-          test -f "$PKG/lib/libgit.a"
-          test -f "$PKG/lib/libgitcore.a"
-          test -f "$PKG/LEMONADE/pkginfo"
-
-          find "$PKG" -type f -printf '%P\n'
-
-      - name: Commit package
+      - name: Push ARM64 package
         run: |
           git config user.name "github-actions[bot]"
-          git config user.email \
-            "41898282+github-actions[bot]@users.noreply.github.com"
-
-          git add packages/git/git.lbp
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "packages/$ARCH/git.lbp"
 
           if ! git diff --cached --quiet; then
-            git commit -m "Build static Git 2.56.1 LBP package"
-            git push
+            git commit -m "Build static Git 2.56.1 for ARM64"
+            git push origin "HEAD:$GITHUB_REF_NAME"
           fi
+
+  build-x86_64:
+    needs: build-arm64
+    runs-on: ubuntu-26.04
+
+    env:
+      ARCH: x86_64
+      RUST_TARGETS: x86_64-unknown-linux-gnu
+      CFLAGS: "-O2 -pipe"
+      CPPFLAGS: "-D_FORTIFY_SOURCE=2"
+      LDFLAGS: "-static"
+      RUSTFLAGS: "-C target-feature=+crt-static"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+          submodules: recursive
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            gettext \
+            zlib1g-dev \
+            libssl-dev \
+            libcurl4-openssl-dev \
+            libexpat1-dev \
+            libpcre2-dev \
+            libzstd-dev \
+            libjitterentropy3-dev \
+            pkg-config \
+            perl \
+            binutils
+
+      - name: Verify toolchain
+        run: |
+          rustc --version
+          cargo --version
+          gcc --version
+          test "$(uname -m)" = "x86_64"
+          rustup target list --installed
+
+      - name: Configure Git
+        run: |
+          cd source/git
+          ./configure \
+            CFLAGS="$CFLAGS" \
+            CPPFLAGS="$CPPFLAGS" \
+            LDFLAGS="$LDFLAGS"
+
+      - name: Compile Git
+        run: |
+          cd source/git
+          make -j"$(nproc)" \
+            RUST_TARGETS="$RUST_TARGETS" \
+            CFLAGS="$CFLAGS" \
+            CPPFLAGS="$CPPFLAGS" \
+            LDFLAGS="$LDFLAGS" \
+            NO_TCLTK=YesPlease \
+            git
+
+          test -f "target/$RUST_TARGETS/release/libgitcore.a"
+          test -f libgit.a
+
+          file git
+
+          if readelf -lW git | grep -q INTERP; then
+            echo "ERROR: Git has a dynamic interpreter"
+            exit 1
+          fi
+
+          if readelf -dW git 2>/dev/null | grep -q NEEDED; then
+            echo "ERROR: Git has dynamic library dependencies"
+            exit 1
+          fi
+
+          ./git --version
+
+      - name: Create package
+        run: |
+          PKG="packages/$ARCH/git.lbp"
+          rm -rf "$PKG"
+          mkdir -p "$PKG/LEMONADE" "$PKG/bin" "$PKG/lib"
+
+          install -m 755 source/git/git "$PKG/bin/git"
+          install -m 644 source/git/libgit.a "$PKG/lib/libgit.a"
+          install -m 644 \
+            "source/git/target/$RUST_TARGETS/release/libgitcore.a" \
+            "$PKG/lib/libgitcore.a"
+
+          {
+            echo "Package: git"
+            echo "Maintainer: bangkkuser"
+            echo "Version: 2.56.1"
+            echo "Updated: $(date -u +%F)"
+          } > "$PKG/LEMONADE/pkginfo"
+
+      - name: Push x86_64 package
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "packages/$ARCH/git.lbp"
+
+          if ! git diff --cached --quiet; then
+            git commit -m "Build static Git 2.56.1 for x86_64"
+            git push origin "HEAD:$GITHUB_REF_NAME"
+          fi
+          
