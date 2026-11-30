@@ -52,19 +52,24 @@ jobs:
             libjitterentropy3-dev \
             pkg-config \
             perl \
-            binutils
+            binutils \
+            autoconf \
+            automake \
+            libtool
 
       - name: Verify toolchain
         run: |
           rustc --version
           cargo --version
           gcc --version
+          make --version
           test "$(uname -m)" = "aarch64"
           rustup target list --installed
 
-      - name: Configure Git
+      - name: Prepare Git build
         run: |
           cd source/git
+          make configure
           ./configure \
             CFLAGS="$CFLAGS" \
             CPPFLAGS="$CPPFLAGS" \
@@ -79,11 +84,11 @@ jobs:
             CPPFLAGS="$CPPFLAGS" \
             LDFLAGS="$LDFLAGS" \
             NO_TCLTK=YesPlease \
+            NO_GETTEXT=YesPlease \
             git
 
           test -f "target/$RUST_TARGETS/release/libgitcore.a"
           test -f libgit.a
-
           file git
 
           if readelf -lW git | grep -q INTERP; then
@@ -115,6 +120,7 @@ jobs:
             echo "Maintainer: bangkkuser"
             echo "Version: 2.56.1"
             echo "Updated: $(date -u +%F)"
+            echo "Depends: "
           } > "$PKG/LEMONADE/pkginfo"
 
       - name: Push ARM64 package
@@ -167,19 +173,24 @@ jobs:
             libjitterentropy3-dev \
             pkg-config \
             perl \
-            binutils
+            binutils \
+            autoconf \
+            automake \
+            libtool
 
       - name: Verify toolchain
         run: |
           rustc --version
           cargo --version
           gcc --version
+          make --version
           test "$(uname -m)" = "x86_64"
           rustup target list --installed
 
-      - name: Configure Git
+      - name: Prepare Git build
         run: |
           cd source/git
+          make configure
           ./configure \
             CFLAGS="$CFLAGS" \
             CPPFLAGS="$CPPFLAGS" \
@@ -194,11 +205,11 @@ jobs:
             CPPFLAGS="$CPPFLAGS" \
             LDFLAGS="$LDFLAGS" \
             NO_TCLTK=YesPlease \
+            NO_GETTEXT=YesPlease \
             git
 
           test -f "target/$RUST_TARGETS/release/libgitcore.a"
           test -f libgit.a
-
           file git
 
           if readelf -lW git | grep -q INTERP; then
@@ -230,6 +241,7 @@ jobs:
             echo "Maintainer: bangkkuser"
             echo "Version: 2.56.1"
             echo "Updated: $(date -u +%F)"
+            echo "Depends: "
           } > "$PKG/LEMONADE/pkginfo"
 
       - name: Push x86_64 package
@@ -242,4 +254,4 @@ jobs:
             git commit -m "Build static Git 2.56.1 for x86_64"
             git push origin "HEAD:$GITHUB_REF_NAME"
           fi
-          
+
